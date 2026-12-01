@@ -3,7 +3,7 @@
 use crate::model::*;
 use crate::notebook::ImportSummary;
 use crate::tool::Visibility;
-use crate::validate::{Refusal, check_line, check_name, check_value};
+use crate::validate::{Refusal, check_description, check_name, check_value};
 use aivyx_secrets::Scrubber;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -20,7 +20,16 @@ pub fn export(nb: &Notebook, visible: &Visibility) -> String {
         version: SCHEMA_VERSION,
         targets: nb.targets.iter().filter(|(n, _)| visible.allows(n)).map(|(n, t)| (n.clone(), t.clone())).collect(),
     };
-    toml::to_string(&doc).unwrap_or_default()
+    toml::to_string(&doc).expect("an ExportDoc always serializes to TOML")
+}
+
+/// A target the import would create, with everything it brings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewTarget {
+    pub name: String,
+    pub kind: TargetKind,
+    pub description: Option<String>,
+    pub default_ttl_days: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +37,7 @@ pub struct ImportDiff {
     pub added: Vec<(String, String, String)>,
     pub changed: Vec<(String, String, String, String)>,
     pub unchanged: usize,
-    pub new_targets: Vec<String>,
+    pub new_targets: Vec<NewTarget>,
     doc: ExportDoc,
 }
 
@@ -41,11 +50,16 @@ pub fn parse_import(text: &str, nb: &Notebook, scrubber: &Scrubber) -> Result<Im
     for (name, t) in &doc.targets {
         check_name("target", name)?;
         if let Some(d) = &t.description {
-            check_line("description", d, MAX_DESCRIPTION, true)?;
+            check_description(d, scrubber)?;
         }
         let existing = nb.targets.get(name);
         if existing.is_none() {
-            diff.new_targets.push(name.clone());
+            diff.new_targets.push(NewTarget {
+                name: name.clone(),
+                kind: t.kind,
+                description: t.description.clone(),
+                default_ttl_days: t.default_ttl_days,
+            });
         }
         for (key, f) in &t.facts {
             check_name("key", key)?;
@@ -62,7 +76,14 @@ pub fn parse_import(text: &str, nb: &Notebook, scrubber: &Scrubber) -> Result<Im
 
 impl ImportDiff {
     /// Write the diff's added and changed facts (and new targets). Facts keep
-    /// the export's check and expiry dates; their source becomes the file.
+    /// the export's check and expiry dates (a fact exported without an expiry
+    /// stays without one); their source becomes the file.
+    ///
+    /// Target metadata (kind, description, TTL) is written only for targets
+    /// that are new; an existing target's metadata is never changed.
+    ///
+    /// The summary counts come from the diff, so apply against the same
+    /// notebook the diff was parsed against, back to back, as `Op::Import` does.
     pub fn apply(self, nb: &mut Notebook, file: &str, now: u64) -> ImportSummary {
         let summary = ImportSummary {
             added: self.added.len(),
@@ -120,7 +141,11 @@ mod tests {
         let mut fresh = Notebook::default();
         let diff = parse_import(&text, &fresh, &Scrubber::default()).unwrap();
         assert_eq!(diff.added.len(), 2);
-        assert_eq!(diff.new_targets, vec!["secret-lab".to_string(), "vm".to_string()]);
+        assert_eq!(diff.new_targets.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["secret-lab", "vm"]);
+        let vm = diff.new_targets.iter().find(|t| t.name == "vm").unwrap();
+        assert_eq!(vm.description.as_deref(), Some("d"));
+        assert_eq!(vm.kind, TargetKind::Host);
+        assert_eq!(vm.default_ttl_days, Some(30));
         let sum = diff.apply(&mut fresh, "notes.toml", 99);
         assert_eq!(sum.added, 2);
         let f = &fresh.targets["vm"].facts["address"];
@@ -166,5 +191,35 @@ mod tests {
         let mut nb = Notebook::default();
         let r = nb.apply(Op::Import { toml: text, file: "x.toml".into() }, &Scrubber::default(), 5).unwrap();
         assert!(matches!(r, crate::notebook::OpResult::Imported { summary } if summary.added == 2 && summary.new_targets == 2));
+    }
+
+    #[test]
+    fn import_refuses_secret_in_description() {
+        let s = Scrubber::new(&[("pw", "hunter2-secret")]);
+        let bad = "version = 1\n[targets.vm]\nkind = \"host\"\ndescription = \"login hunter2-secret\"\n";
+        let e = parse_import(bad, &Notebook::default(), &s).unwrap_err();
+        assert_eq!(e, Refusal::SecretValue);
+        assert!(!e.to_string().contains("hunter2"));
+    }
+
+    #[test]
+    fn import_refusal_leaves_notebook_unchanged() {
+        let s = Scrubber::new(&[("pw", "hunter2-secret")]);
+        let mut nb = sample();
+        let before = nb.clone();
+        let text = "version = 1\n[targets.a]\nkind = \"host\"\n[targets.a.facts.ok]\nvalue = \"fine\"\napproved_at = 1\nchecked_at = 1\n[targets.a.facts.ok.source]\ntype = \"operator\"\n[targets.b]\nkind = \"host\"\n[targets.b.facts.pw]\nvalue = \"hunter2-secret\"\napproved_at = 1\nchecked_at = 1\n[targets.b.facts.pw.source]\ntype = \"operator\"\n";
+        let r = nb.apply(Op::Import { toml: text.into(), file: "x.toml".into() }, &s, 5);
+        assert_eq!(r, Err(Refusal::SecretValue));
+        assert_eq!(nb, before);
+    }
+
+    #[test]
+    fn imported_fact_keeps_expiry() {
+        let mut src = sample();
+        src.targets.get_mut("vm").unwrap().facts.get_mut("user").unwrap().expires_at = None;
+        let text = export(&src, &Visibility::All);
+        let mut fresh = Notebook::default();
+        fresh.apply(Op::Import { toml: text, file: "x.toml".into() }, &Scrubber::default(), 99).unwrap();
+        assert_eq!(fresh.targets["vm"].facts["user"].expires_at, None);
     }
 }

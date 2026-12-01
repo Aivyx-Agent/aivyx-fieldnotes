@@ -1,7 +1,7 @@
 //! Every change to a notebook is an [`Op`] applied with [`Notebook::apply`].
 
 use crate::model::*;
-use crate::validate::{Refusal, check_line, check_name, check_reason, check_value, injection_flags};
+use crate::validate::{Refusal, check_description, check_line, check_name, check_reason, check_value, injection_flags};
 use aivyx_secrets::Scrubber;
 use serde::{Deserialize, Serialize};
 
@@ -91,7 +91,7 @@ impl Notebook {
             Op::UpsertTarget { name, kind, description, default_ttl_days } => {
                 check_name("target", &name)?;
                 if let Some(d) = &description {
-                    check_line("description", d, MAX_DESCRIPTION, true)?;
+                    check_description(d, scrubber)?;
                 }
                 let t = self.targets.entry(name).or_default();
                 t.kind = kind;
@@ -105,6 +105,7 @@ impl Notebook {
                 Ok(OpResult::Done)
             }
             Op::Import { toml, file } => {
+                check_line("file", &file, MAX_FILE_LABEL, false)?;
                 let diff = crate::exchange::parse_import(&toml, self, scrubber)?;
                 let summary = diff.apply(self, &file, now);
                 Ok(OpResult::Imported { summary })
@@ -411,5 +412,21 @@ mod tests {
         let j = serde_json::to_string(&op).unwrap();
         assert!(j.contains("\"op\":\"approve\""), "{j}");
         assert_eq!(serde_json::from_str::<Op>(&j).unwrap(), op);
+    }
+
+    #[test]
+    fn upsert_refuses_secret_in_description() {
+        let sc = Scrubber::new(&[("pw", "hunter2-secret")]);
+        let mut nb = Notebook::default();
+        let r = nb.apply(Op::UpsertTarget { name: "h".into(), kind: TargetKind::Host, description: Some("pw hunter2-secret".into()), default_ttl_days: None }, &sc, NOW);
+        assert_eq!(r, Err(Refusal::SecretValue));
+        assert!(nb.targets.is_empty());
+    }
+
+    #[test]
+    fn import_file_label_validated() {
+        let mut nb = Notebook::default();
+        let r = nb.apply(Op::Import { toml: "version = 1\n".into(), file: "a\nb".into() }, &s(), NOW);
+        assert_eq!(r, Err(Refusal::ControlChars { field: "file" }));
     }
 }

@@ -9,6 +9,7 @@ pub const MAX_NAME: usize = 64;
 pub const MAX_VALUE: usize = 512;
 pub const MAX_REASON: usize = 200;
 pub const MAX_DESCRIPTION: usize = 200;
+pub const MAX_FILE_LABEL: usize = 200;
 pub const MAX_QUEUE: usize = 50;
 pub const DAY_SECS: u64 = 86_400;
 

@@ -1,6 +1,6 @@
 //! Input checks shared by every write path.
 
-use crate::model::{MAX_NAME, MAX_QUEUE, MAX_REASON, MAX_VALUE};
+use crate::model::{MAX_DESCRIPTION, MAX_NAME, MAX_QUEUE, MAX_REASON, MAX_VALUE};
 use aivyx_secrets::Scrubber;
 
 /// Why an operation was refused. Display text never repeats a value.
@@ -84,6 +84,16 @@ pub fn check_line(
 /// secret scrubber leaves unchanged.
 pub fn check_value(s: &str, scrubber: &Scrubber) -> Result<(), Refusal> {
     check_line("value", s, MAX_VALUE, false)?;
+    if !scrubber.is_empty() && scrubber.scrub_str(s) != s {
+        return Err(Refusal::SecretValue);
+    }
+    Ok(())
+}
+
+/// A target description: one line of at most `MAX_DESCRIPTION` characters
+/// (may be empty) that the secret scrubber leaves unchanged.
+pub fn check_description(s: &str, scrubber: &Scrubber) -> Result<(), Refusal> {
+    check_line("description", s, MAX_DESCRIPTION, true)?;
     if !scrubber.is_empty() && scrubber.scrub_str(s) != s {
         return Err(Refusal::SecretValue);
     }
