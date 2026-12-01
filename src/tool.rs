@@ -130,7 +130,9 @@ pub async fn run_propose(
             "queued for the operator's review (proposal {id}); the value was not found in this session's recent tool output, so the operator will see it as uncited"
         ),
         OpResult::Refreshed { target, key } => format!("refreshed: {target}.{key} is checked as of now"),
-        other => format!("{other:?}"),
+        // `apply` returns only `Queued` or `Refreshed` for `Op::Propose`; keep
+        // any other result from leaking its Debug form to the model.
+        _ => "queued for the operator's review".to_string(),
     })
 }
 
@@ -139,7 +141,8 @@ mod tests {
     use super::*;
     use crate::model::*;
     use crate::notebook::Op;
-    use crate::store::MemoryStore;
+    use crate::store::{MemoryStore, StoreError};
+    use crate::notebook::OpResult;
     use serde_json::json;
 
     async fn store() -> MemoryStore {
@@ -199,6 +202,40 @@ mod tests {
         assert_eq!(r, Err(Refusal::NotVisible("new-host".into())));
         let r = run_propose(&st, &log, &Visibility::None, &Scrubber::default(), &json!({"target": "vm", "key": "k", "value": "v"}), "s", 1).await;
         assert_eq!(r, Err(Refusal::Unavailable));
+    }
+
+    struct FailingStore;
+
+    #[async_trait::async_trait]
+    impl NotesStore for FailingStore {
+        async fn load(&self) -> Result<Notebook, StoreError> {
+            Err(StoreError::Backend("disk on fire".into()))
+        }
+        async fn apply(&self, _op: Op, _scrubber: &Scrubber, _now: u64) -> Result<Result<OpResult, Refusal>, StoreError> {
+            Err(StoreError::Backend("disk on fire".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn store_failure_is_unavailable_and_never_leaks_the_cause() {
+        let st = FailingStore;
+        let r = run_read(&st, &Visibility::All, &json!({"target": "vm"}), 1).await;
+        assert_eq!(r, Err(Refusal::Unavailable));
+        assert!(!r.unwrap_err().to_string().contains("disk"));
+        let log = CitationLog::default();
+        let r = run_propose(&st, &log, &Visibility::All, &Scrubber::default(), &json!({"target": "vm", "key": "k", "value": "v"}), "s", 1).await;
+        assert_eq!(r, Err(Refusal::Unavailable));
+        assert!(!r.unwrap_err().to_string().contains("disk"));
+    }
+
+    #[tokio::test]
+    async fn propose_refuses_a_bound_secret_value_without_echo() {
+        let st = store().await;
+        let log = CitationLog::default();
+        let s = Scrubber::new(&[("pw", "hunter2-secret")]);
+        let r = run_propose(&st, &log, &Visibility::All, &s, &json!({"target": "vm", "key": "password", "value": "hunter2-secret"}), "s", 1).await;
+        assert_eq!(r, Err(Refusal::SecretValue));
+        assert!(!r.unwrap_err().to_string().contains("hunter2"));
     }
 
     #[test]

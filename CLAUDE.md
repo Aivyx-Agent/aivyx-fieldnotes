@@ -42,4 +42,4 @@ Single crate, no workspace. Single test: `cargo test <test_name>`.
   logs or audit records.
 - Corrupt is not empty: a corrupt store is an error, never replaced.
 - Pending proposals are never shown to the model.
-- Only successful, scrubbed outputs go into the `CitationLog`.
+- The product calling `CitationLog::record` must record only successful, scrubbed outputs; the crate does not enforce this.

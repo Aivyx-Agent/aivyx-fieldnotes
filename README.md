@@ -26,7 +26,8 @@ product, which implements `NotesStore` over its own storage.
   must stand alone, not inside a longer word or number. A value holding
   `{{secret:NAME}}` handles must find the literal parts around each handle in
   order; an unterminated handle counts as literal text.
-- Only successful, scrubbed tool outputs may be recorded. An error that
+- The product must record only successful, scrubbed tool outputs (the crate
+  does not enforce this). An error that
   echoes the model's own input would otherwise let the model cite itself.
 - Injection flags on a proposal are hints for the operator, not a filter.
 - Values and descriptions are checked against the secret scrubber: text the
@@ -57,13 +58,15 @@ store.apply(Op::UpsertTarget { name: "vm".into(), kind: TargetKind::Host,
 
 // A tool ran earlier in the session; the model proposes what it showed.
 log.record("s1", "shell.exec", "eth0 10.0.0.7", now);
-let reply = run_propose(&store, &log, &Visibility::All, &scrubber,
+// The proposal id comes from the `Queued { id }` result of `apply`
+// (for the model, from the reply text); the operator sees it in the queue view.
+let _reply = run_propose(&store, &log, &Visibility::All, &scrubber,
     &json!({"target": "vm", "key": "address", "value": "10.0.0.7", "evidence": "shell.exec"}),
     "s1", now).await?;
 
 // Operator approves proposal 1 (id from the operator's queue view).
 store.apply(Op::Approve { id: 1, value: None }, &scrubber, now).await.unwrap()?;
-let facts = run_read(&store, &Visibility::All, &json!({"target": "vm"}), now).await?;
+let _facts = run_read(&store, &Visibility::All, &json!({"target": "vm"}), now).await?;
 # Ok(()) }
 ```
 
@@ -84,7 +87,7 @@ existing target's metadata.
 
 ## Known limitations
 
-- The citation check is matching over the last 50 outputs of a session. A
+- The citation check is token-boundary matching over the last 50 outputs of a session. A
   value seen earlier, or past 64 KiB of one output, is uncited.
 - Matching uses non-overlapping `match_indices`, which can give a rare false
   negative.
