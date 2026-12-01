@@ -1,4 +1,14 @@
-//! Tool-facing types (the rest of this module arrives with Task A5).
+//! Product-independent tool logic. Products wrap these in their own `Tool`
+//! trait and pass the session id, the visibility and a scrubber.
+
+use crate::citation::CitationLog;
+use crate::model::TargetKind;
+use crate::notebook::{Op, OpResult, ProposalRequest};
+use crate::render::render_target;
+use crate::store::NotesStore;
+use crate::validate::{Refusal, check_name};
+use aivyx_secrets::Scrubber;
+use serde_json::{Value, json};
 
 /// Which targets a session may see.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,5 +25,185 @@ impl Visibility {
             Visibility::Only(v) => v.iter().any(|t| t == target),
             Visibility::None => false,
         }
+    }
+}
+
+pub const READ_DESCRIPTION: &str = "Read the operator-approved field notes (facts such as addresses, users and paths) for one target listed under Field notes in your instructions.";
+
+pub const PROPOSE_DESCRIPTION: &str = "Propose a fact about a target for the operator to approve. Give the value exactly as a tool output in this session showed it. It is not a fact until the operator approves it. Proposing a fact's current value, as a tool output just showed it, refreshes its check date. Never put a secret value here; use its {{secret:NAME}} handle.";
+
+pub fn read_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "target": { "type": "string", "description": "Target name from the Field notes list" } },
+        "required": ["target"],
+        "additionalProperties": false
+    })
+}
+
+pub fn propose_schema() -> Value {
+    let kinds: Vec<&str> = TargetKind::ALL.iter().map(|k| k.as_str()).collect();
+    json!({
+        "type": "object",
+        "properties": {
+            "target": { "type": "string", "description": "Target name (lowercase letters, digits, . _ -)" },
+            "key": { "type": "string", "description": "Fact name, e.g. address, ssh_user, compose_root" },
+            "value": { "type": "string", "description": "One line, exactly as the tool output showed it" },
+            "reason": { "type": "string", "description": "One line: where you saw it" },
+            "evidence": { "type": "string", "description": "The tool whose output showed the value" },
+            "kind": { "type": "string", "enum": kinds, "description": "For a new target only" }
+        },
+        "required": ["target", "key", "value"],
+        "additionalProperties": false
+    })
+}
+
+fn str_field<'a>(input: &'a Value, name: &str) -> Result<Option<&'a str>, Refusal> {
+    match input.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(Refusal::BadInput(format!("{name} must be a string"))),
+    }
+}
+
+fn required<'a>(input: &'a Value, name: &str) -> Result<&'a str, Refusal> {
+    str_field(input, name)?.ok_or_else(|| Refusal::BadInput(format!("{name} is required")))
+}
+
+fn visible_target(visible: &Visibility, target: &str) -> Result<(), Refusal> {
+    match visible {
+        Visibility::None => Err(Refusal::Unavailable),
+        v if !v.allows(target) => Err(Refusal::NotVisible(target.to_string())),
+        _ => Ok(()),
+    }
+}
+
+pub async fn run_read(store: &dyn NotesStore, visible: &Visibility, input: &Value, now: u64) -> Result<String, Refusal> {
+    if *visible == Visibility::None {
+        return Err(Refusal::Unavailable);
+    }
+    let target = required(input, "target")?;
+    check_name("target", target)?;
+    visible_target(visible, target)?;
+    let nb = store.load().await.map_err(|_| Refusal::Unavailable)?;
+    let t = nb.targets.get(target).ok_or_else(|| Refusal::UnknownTarget(target.to_string()))?;
+    Ok(render_target(target, t, now))
+}
+
+pub async fn run_propose(
+    store: &dyn NotesStore,
+    log: &CitationLog,
+    visible: &Visibility,
+    scrubber: &Scrubber,
+    input: &Value,
+    session: &str,
+    now: u64,
+) -> Result<String, Refusal> {
+    if *visible == Visibility::None {
+        return Err(Refusal::Unavailable);
+    }
+    let target = required(input, "target")?;
+    check_name("target", target)?;
+    visible_target(visible, target)?;
+    let kind = match str_field(input, "kind")? {
+        None => None,
+        Some(k) => Some(TargetKind::parse(k).ok_or(Refusal::BadKind)?),
+    };
+    let request = ProposalRequest {
+        target: target.to_string(),
+        kind,
+        key: required(input, "key")?.to_string(),
+        value: required(input, "value")?.to_string(),
+        reason: str_field(input, "reason")?.unwrap_or_default().to_string(),
+        evidence: str_field(input, "evidence")?.map(str::to_string),
+        session: session.to_string(),
+    };
+    let citation = log.cite(session, &request.value);
+    let cited = citation.is_some();
+    let r = store
+        .apply(Op::Propose { request, citation }, scrubber, now)
+        .await
+        .map_err(|_| Refusal::Unavailable)??;
+    Ok(match r {
+        OpResult::Queued { id } if cited => format!("queued for the operator's review (proposal {id})"),
+        OpResult::Queued { id } => format!(
+            "queued for the operator's review (proposal {id}); the value was not found in this session's recent tool output, so the operator will see it as uncited"
+        ),
+        OpResult::Refreshed { target, key } => format!("refreshed: {target}.{key} is checked as of now"),
+        other => format!("{other:?}"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::*;
+    use crate::notebook::Op;
+    use crate::store::MemoryStore;
+    use serde_json::json;
+
+    async fn store() -> MemoryStore {
+        let st = MemoryStore::default();
+        let s = Scrubber::default();
+        st.apply(Op::UpsertTarget { name: "vm".into(), kind: TargetKind::Host, description: None, default_ttl_days: None }, &s, 1).await.unwrap().unwrap();
+        st.apply(Op::SetFact { target: "vm".into(), key: "address".into(), value: "10.0.0.5".into() }, &s, 1).await.unwrap().unwrap();
+        st.apply(Op::UpsertTarget { name: "lab".into(), kind: TargetKind::Host, description: None, default_ttl_days: None }, &s, 1).await.unwrap().unwrap();
+        st
+    }
+
+    #[tokio::test]
+    async fn read_respects_visibility_without_revealing_existence() {
+        let st = store().await;
+        let out = run_read(&st, &Visibility::All, &json!({"target": "vm"}), 2).await.unwrap();
+        assert!(out.contains("address = 10.0.0.5"));
+        let only = Visibility::Only(vec!["vm".into()]);
+        assert_eq!(run_read(&st, &only, &json!({"target": "lab"}), 2).await, Err(Refusal::NotVisible("lab".into())));
+        assert_eq!(run_read(&st, &only, &json!({"target": "ghost"}), 2).await, Err(Refusal::NotVisible("ghost".into())));
+        assert_eq!(run_read(&st, &Visibility::All, &json!({"target": "ghost"}), 2).await, Err(Refusal::UnknownTarget("ghost".into())));
+        assert_eq!(run_read(&st, &Visibility::None, &json!({"target": "vm"}), 2).await, Err(Refusal::Unavailable));
+        assert!(matches!(run_read(&st, &Visibility::All, &json!({}), 2).await, Err(Refusal::BadInput(_))));
+    }
+
+    #[tokio::test]
+    async fn propose_cites_from_the_log_and_never_lists_the_queue() {
+        let st = store().await;
+        let log = CitationLog::default();
+        log.record("s1", "shell.exec", "eth0 10.0.0.7", 5);
+        let s = Scrubber::default();
+        let out = run_propose(&st, &log, &Visibility::All, &s, &json!({"target": "vm", "key": "address", "value": "10.0.0.7", "reason": "ip a", "evidence": "shell.exec"}), "s1", 6).await.unwrap();
+        assert!(out.starts_with("queued for the operator's review"), "{out}");
+        assert!(!out.contains("uncited"));
+        let nb = st.load().await.unwrap();
+        assert_eq!(nb.queue[0].citation.as_ref().unwrap().tool, "shell.exec");
+
+        let out = run_propose(&st, &log, &Visibility::All, &s, &json!({"target": "vm", "key": "user", "value": "evil"}), "s1", 7).await.unwrap();
+        assert!(out.contains("not found in this session's recent tool output"), "{out}");
+        assert!(!out.contains("10.0.0.7"), "reply never lists other proposals");
+    }
+
+    #[tokio::test]
+    async fn propose_refreshes_on_a_cited_same_value() {
+        let st = store().await;
+        let log = CitationLog::default();
+        log.record("s1", "shell.exec", "10.0.0.5", 5);
+        let out = run_propose(&st, &log, &Visibility::All, &Scrubber::default(), &json!({"target": "vm", "key": "address", "value": "10.0.0.5"}), "s1", 9).await.unwrap();
+        assert!(out.starts_with("refreshed"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn propose_respects_visibility() {
+        let st = store().await;
+        let log = CitationLog::default();
+        let only = Visibility::Only(vec!["vm".into()]);
+        let r = run_propose(&st, &log, &only, &Scrubber::default(), &json!({"target": "new-host", "key": "k", "value": "v"}), "s", 1).await;
+        assert_eq!(r, Err(Refusal::NotVisible("new-host".into())));
+        let r = run_propose(&st, &log, &Visibility::None, &Scrubber::default(), &json!({"target": "vm", "key": "k", "value": "v"}), "s", 1).await;
+        assert_eq!(r, Err(Refusal::Unavailable));
+    }
+
+    #[test]
+    fn schemas_name_required_fields() {
+        assert_eq!(read_schema()["required"], json!(["target"]));
+        assert_eq!(propose_schema()["required"], json!(["target", "key", "value"]));
     }
 }

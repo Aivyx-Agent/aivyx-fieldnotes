@@ -17,7 +17,7 @@ pub use exchange::{ImportDiff, NewTarget, export, parse_import};
 pub use model::*;
 pub use notebook::{ImportSummary, Op, OpResult, ProposalRequest};
 pub use render::{prompt_index, render_target};
-// pub use store::{MemoryStore, NotesStore, StoreError, decode, encode, scrubber_from};
+pub use store::{MemoryStore, NotesStore, StoreError, decode, encode, scrubber_from};
 pub use tool::Visibility;
 pub use validate::Refusal;
 
