@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- Approve: a conflict no longer changes the notebook (stores discard refused
+  ops, so the old base update was lost and the proposal could never be
+  approved); `Op::Approve` gains `force` to approve over a changed fact.
+
 ## 0.1.1
 
 - Target names, keys and evidence tool names are refused (`SecretValue`) when

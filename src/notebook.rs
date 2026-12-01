@@ -32,6 +32,8 @@ pub enum Op {
     Approve {
         id: u64,
         value: Option<String>,
+        #[serde(default)]
+        force: bool,
     },
     Reject {
         id: u64,
@@ -95,7 +97,7 @@ impl Notebook {
     pub fn apply(&mut self, op: Op, scrubber: &Scrubber, now: u64) -> Result<OpResult, Refusal> {
         match op {
             Op::Propose { request, citation } => self.propose(request, citation, scrubber, now),
-            Op::Approve { id, value } => self.approve(id, value, scrubber, now),
+            Op::Approve { id, value, force } => self.approve(id, value, force, scrubber, now),
             Op::Reject { id } => {
                 let i = self.queue_index(id)?;
                 let p = self.queue.remove(i);
@@ -268,6 +270,7 @@ impl Notebook {
         &mut self,
         id: u64,
         edited: Option<String>,
+        force: bool,
         scrubber: &Scrubber,
         now: u64,
     ) -> Result<OpResult, Refusal> {
@@ -275,8 +278,7 @@ impl Notebook {
         let current = self
             .fact(&self.queue[i].target, &self.queue[i].key)
             .map(|f| f.value.clone());
-        if current != self.queue[i].base {
-            self.queue[i].base = current.clone();
+        if !force && current != self.queue[i].base {
             return Err(Refusal::Conflict { current });
         }
         let value = edited.unwrap_or_else(|| self.queue[i].value.clone());
@@ -367,7 +369,15 @@ mod tests {
         assert_eq!(r, OpResult::Queued { id: 1 });
         assert!(nb.targets.is_empty(), "pending proposals are not facts");
         let r = nb
-            .apply(Op::Approve { id: 1, value: None }, &s(), NOW + 10)
+            .apply(
+                Op::Approve {
+                    id: 1,
+                    value: None,
+                    force: false,
+                },
+                &s(),
+                NOW + 10,
+            )
             .unwrap();
         assert_eq!(
             r,
@@ -401,7 +411,8 @@ mod tests {
             nb.apply(
                 Op::Approve {
                     id: 1,
-                    value: Some("hunter2-secret".into())
+                    value: Some("hunter2-secret".into()),
+                    force: false
                 },
                 &scrub,
                 NOW
@@ -412,6 +423,7 @@ mod tests {
             Op::Approve {
                 id: 1,
                 value: Some("v2".into()),
+                force: false,
             },
             &s(),
             NOW,
@@ -431,8 +443,16 @@ mod tests {
     fn same_value_with_citation_refreshes_without_queueing() {
         let mut nb = Notebook::default();
         propose(&mut nb, req("h", "k", "v"), cite()).unwrap();
-        nb.apply(Op::Approve { id: 1, value: None }, &s(), NOW)
-            .unwrap();
+        nb.apply(
+            Op::Approve {
+                id: 1,
+                value: None,
+                force: false,
+            },
+            &s(),
+            NOW,
+        )
+        .unwrap();
         let later = NOW + 100 * DAY_SECS;
         let r = nb
             .apply(
@@ -502,7 +522,7 @@ mod tests {
     }
 
     #[test]
-    fn conflict_when_the_fact_changed_then_second_approve_goes_through() {
+    fn conflict_refuses_without_changing_anything_then_force_approves() {
         let mut nb = Notebook::default();
         nb.apply(
             Op::UpsertTarget {
@@ -536,15 +556,48 @@ mod tests {
             NOW,
         )
         .unwrap();
+        let before = nb.clone();
+        let conflict = Err(Refusal::Conflict {
+            current: Some("operator".into()),
+        });
         assert_eq!(
-            nb.apply(Op::Approve { id: 1, value: None }, &s(), NOW),
-            Err(Refusal::Conflict {
-                current: Some("operator".into())
-            })
+            nb.apply(
+                Op::Approve {
+                    id: 1,
+                    value: None,
+                    force: false
+                },
+                &s(),
+                NOW
+            ),
+            conflict
         );
-        nb.apply(Op::Approve { id: 1, value: None }, &s(), NOW)
-            .unwrap();
+        assert_eq!(nb, before);
+        assert_eq!(
+            nb.apply(
+                Op::Approve {
+                    id: 1,
+                    value: None,
+                    force: false
+                },
+                &s(),
+                NOW
+            ),
+            conflict
+        );
+        assert_eq!(nb, before);
+        nb.apply(
+            Op::Approve {
+                id: 1,
+                value: None,
+                force: true,
+            },
+            &s(),
+            NOW,
+        )
+        .unwrap();
         assert_eq!(nb.targets["h"].facts["k"].value, "new");
+        assert!(nb.queue.is_empty());
     }
 
     #[test]
@@ -751,7 +804,14 @@ mod tests {
             .is_operator_only()
         );
         assert!(Op::Reject { id: 1 }.is_operator_only());
-        assert!(Op::Approve { id: 1, value: None }.is_operator_only());
+        assert!(
+            Op::Approve {
+                id: 1,
+                value: None,
+                force: false
+            }
+            .is_operator_only()
+        );
     }
 
     #[test]
@@ -759,10 +819,24 @@ mod tests {
         let op = Op::Approve {
             id: 3,
             value: Some("x".into()),
+            force: true,
         };
         let j = serde_json::to_string(&op).unwrap();
         assert!(j.contains("\"op\":\"approve\""), "{j}");
         assert_eq!(serde_json::from_str::<Op>(&j).unwrap(), op);
+    }
+
+    #[test]
+    fn approve_without_force_field_deserializes_as_false() {
+        let op: Op = serde_json::from_str(r#"{"op":"approve","id":3,"value":null}"#).unwrap();
+        assert_eq!(
+            op,
+            Op::Approve {
+                id: 3,
+                value: None,
+                force: false
+            }
+        );
     }
 
     #[test]

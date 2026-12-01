@@ -168,6 +168,70 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn conflict_through_the_store_changes_nothing_then_force_approves() {
+        let st = MemoryStore::default();
+        let s = Scrubber::default();
+        let set = |value: &str| Op::SetFact {
+            target: "h".into(),
+            key: "k".into(),
+            value: value.into(),
+        };
+        st.apply(
+            Op::UpsertTarget {
+                name: "h".into(),
+                kind: TargetKind::Host,
+                description: None,
+                default_ttl_days: None,
+            },
+            &s,
+            1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        st.apply(set("old"), &s, 1).await.unwrap().unwrap();
+        st.apply(
+            Op::Propose {
+                request: ProposalRequest {
+                    target: "h".into(),
+                    kind: None,
+                    key: "k".into(),
+                    value: "new".into(),
+                    reason: "r".into(),
+                    evidence: None,
+                    session: "s1".into(),
+                },
+                citation: None,
+            },
+            &s,
+            2,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        st.apply(set("operator"), &s, 3).await.unwrap().unwrap();
+        let before = st.load().await.unwrap();
+        let approve = |force| Op::Approve {
+            id: 1,
+            value: None,
+            force,
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                st.apply(approve(false), &s, 4).await.unwrap(),
+                Err(Refusal::Conflict {
+                    current: Some("operator".into())
+                })
+            );
+            assert_eq!(st.load().await.unwrap(), before);
+        }
+        st.apply(approve(true), &s, 4).await.unwrap().unwrap();
+        let nb = st.load().await.unwrap();
+        assert_eq!(nb.targets["h"].facts["k"].value, "new");
+        assert!(nb.queue.is_empty());
+    }
+
     #[test]
     fn decode_refuses_corrupt_and_future_versions() {
         assert!(matches!(decode(b"{nope"), Err(StoreError::Corrupt(_))));
@@ -220,7 +284,16 @@ mod tests {
         else {
             panic!("queued")
         };
-        nb.apply(Op::Approve { id, value: None }, &s, 3).unwrap();
+        nb.apply(
+            Op::Approve {
+                id,
+                value: None,
+                force: false,
+            },
+            &s,
+            3,
+        )
+        .unwrap();
         assert!(matches!(
             nb.targets["vm"].facts["address"].source,
             Source::Agent { tool: Some(_), .. }

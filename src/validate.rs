@@ -31,9 +31,11 @@ pub enum Refusal {
     #[error("no proposal {0}")]
     UnknownProposal(u64),
     /// The fact changed since the proposal was queued; `current` is its
-    /// value now (operator-facing only). The proposal's base is updated,
-    /// so approving again goes through.
-    #[error("the fact changed since this was proposed; review the current value and approve again")]
+    /// value now (operator-facing only). Nothing is changed; after reviewing
+    /// the current value the operator approves again with `force`.
+    #[error(
+        "the fact changed since this was proposed; review the current value and approve again with force"
+    )]
     Conflict { current: Option<String> },
     #[error("field notes are not available here")]
     Unavailable,

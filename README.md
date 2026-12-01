@@ -66,10 +66,15 @@ let _reply = run_propose(&store, &log, &Visibility::All, &scrubber,
     "s1", now).await?;
 
 // Operator approves proposal 1 (id from the operator's queue view).
-store.apply(Op::Approve { id: 1, value: None }, &scrubber, now).await.unwrap()?;
+store.apply(Op::Approve { id: 1, value: None, force: false }, &scrubber, now).await.unwrap()?;
 let _facts = run_read(&store, &Visibility::All, &json!({"target": "vm"}), now).await?;
 # Ok(()) }
 ```
+
+If the fact changed after the proposal was queued, approve is refused with
+`Refusal::Conflict { current }` and nothing is changed (the proposal stays
+queued). The operator reviews the current value and, to overwrite it anyway,
+approves again with `force: true`.
 
 `import`/`export` move notes as TOML. The import diff lists new targets with
 their kind, description and TTL. `apply` of an import never changes an
