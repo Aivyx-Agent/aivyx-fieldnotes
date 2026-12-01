@@ -3,7 +3,7 @@
 use crate::model::*;
 use crate::notebook::ImportSummary;
 use crate::tool::Visibility;
-use crate::validate::{Refusal, check_description, check_name, check_value};
+use crate::validate::{Refusal, check_description, check_name_scrubbed, check_value};
 use aivyx_secrets::Scrubber;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -63,7 +63,7 @@ pub fn parse_import(text: &str, nb: &Notebook, scrubber: &Scrubber) -> Result<Im
         doc: doc.clone(),
     };
     for (name, t) in &doc.targets {
-        check_name("target", name)?;
+        check_name_scrubbed("target", name, scrubber)?;
         if let Some(d) = &t.description {
             check_description(d, scrubber)?;
         }
@@ -77,7 +77,7 @@ pub fn parse_import(text: &str, nb: &Notebook, scrubber: &Scrubber) -> Result<Im
             });
         }
         for (key, f) in &t.facts {
-            check_name("key", key)?;
+            check_name_scrubbed("key", key, scrubber)?;
             check_value(&f.value, scrubber)?;
             match existing.and_then(|e| e.facts.get(key)) {
                 None => diff
@@ -356,5 +356,21 @@ mod tests {
             )
             .unwrap();
         assert_eq!(fresh.targets["vm"].facts["user"].expires_at, None);
+    }
+
+    #[test]
+    fn import_refuses_secret_shaped_names() {
+        let sc = Scrubber::new(&[("pw", "hunter2-correct-horse")]);
+        let text = export(&sample(), &Visibility::All);
+        let nb = Notebook::default();
+        for (from, to) in [
+            ("vm", "hunter2-correct-horse"),
+            ("address", "hunter2-correct-horse"),
+        ] {
+            let bad = text.replace(from, to);
+            let r = parse_import(&bad, &nb, &sc);
+            assert!(matches!(r, Err(Refusal::SecretValue)), "{from}");
+        }
+        assert!(nb.targets.is_empty());
     }
 }

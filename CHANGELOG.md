@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- Target names, keys and evidence tool names are refused (`SecretValue`) when
+  they contain a secret value, like fact values and descriptions.
+
 ## 0.1.0
 
 - Data model and validation: targets, keyed facts, per-target TTL (default 90

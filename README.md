@@ -32,6 +32,7 @@ product, which implements `NotesStore` over its own storage.
 - Injection flags on a proposal are hints for the operator, not a filter.
 - Values and descriptions are checked against the secret scrubber: text the
   scrubber would change is refused (`Refusal::SecretValue`) and never echoed.
+  Target names, keys and evidence tool names are checked the same way.
   Use the `{{secret:NAME}}` handle instead.
 - Audit records and logs carry target and key, never values.
 - A corrupt store is an error (`StoreError::Corrupt`); it is never replaced

@@ -6,7 +6,7 @@ use crate::model::TargetKind;
 use crate::notebook::{Op, OpResult, ProposalRequest};
 use crate::render::render_target;
 use crate::store::NotesStore;
-use crate::validate::{Refusal, check_name};
+use crate::validate::{Refusal, check_name, check_name_scrubbed};
 use aivyx_secrets::Scrubber;
 use serde_json::{Value, json};
 
@@ -111,7 +111,7 @@ pub async fn run_propose(
         return Err(Refusal::Unavailable);
     }
     let target = required(input, "target")?;
-    check_name("target", target)?;
+    check_name_scrubbed("target", target, scrubber)?;
     visible_target(visible, target)?;
     let kind = match str_field(input, "kind")? {
         None => None,
@@ -376,5 +376,24 @@ mod tests {
             propose_schema()["required"],
             json!(["target", "key", "value"])
         );
+    }
+
+    #[tokio::test]
+    async fn propose_refuses_a_secret_shaped_key() {
+        let st = store().await;
+        let log = CitationLog::default();
+        let s = Scrubber::new(&[("pw", "hunter2-correct-horse")]);
+        let r = run_propose(
+            &st,
+            &log,
+            &Visibility::All,
+            &s,
+            &json!({"target": "vm", "key": "hunter2-correct-horse", "value": "v"}),
+            "s",
+            1,
+        )
+        .await;
+        assert_eq!(r, Err(Refusal::SecretValue));
+        assert!(!r.unwrap_err().to_string().contains("hunter2"));
     }
 }

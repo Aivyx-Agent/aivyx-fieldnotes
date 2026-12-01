@@ -57,6 +57,20 @@ pub fn check_name(field: &'static str, s: &str) -> Result<(), Refusal> {
     }
 }
 
+/// A name (see [`check_name`]) that the secret scrubber also leaves unchanged,
+/// so a slug-shaped secret value cannot be stored as a name or key.
+pub fn check_name_scrubbed(
+    field: &'static str,
+    s: &str,
+    scrubber: &Scrubber,
+) -> Result<(), Refusal> {
+    check_name(field, s)?;
+    if !scrubber.is_empty() && scrubber.scrub_str(s) != s {
+        return Err(Refusal::SecretValue);
+    }
+    Ok(())
+}
+
 /// One line, at most `max` characters (chars, not bytes), no control characters.
 pub fn check_line(
     field: &'static str,
@@ -198,5 +212,19 @@ mod tests {
         assert_eq!(f.len(), 1);
         assert!(f[0].starts_with("reason:"), "{f:?}");
         assert!(injection_flags(&[("value", "ubuntu")]).is_empty());
+    }
+
+    #[test]
+    fn check_name_scrubbed_refuses_slug_shaped_secrets() {
+        let s = Scrubber::new(&[("pw", "hunter2-correct-horse")]);
+        let e = check_name_scrubbed("key", "hunter2-correct-horse", &s);
+        assert_eq!(e, Err(Refusal::SecretValue));
+        assert!(!e.unwrap_err().to_string().contains("hunter2"));
+        assert!(check_name_scrubbed("key", "address", &s).is_ok());
+        assert!(check_name_scrubbed("key", "address", &Scrubber::default()).is_ok());
+        assert_eq!(
+            check_name_scrubbed("key", "Bad Name", &s),
+            Err(Refusal::BadName { field: "key" })
+        );
     }
 }

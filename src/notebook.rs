@@ -2,7 +2,8 @@
 
 use crate::model::*;
 use crate::validate::{
-    Refusal, check_description, check_line, check_name, check_reason, check_value, injection_flags,
+    Refusal, check_description, check_line, check_name_scrubbed, check_reason, check_value,
+    injection_flags,
 };
 use aivyx_secrets::Scrubber;
 use serde::{Deserialize, Serialize};
@@ -104,7 +105,7 @@ impl Notebook {
                 })
             }
             Op::SetFact { target, key, value } => {
-                check_name("key", &key)?;
+                check_name_scrubbed("key", &key, scrubber)?;
                 check_value(&value, scrubber)?;
                 let t = self
                     .targets
@@ -155,7 +156,7 @@ impl Notebook {
                 description,
                 default_ttl_days,
             } => {
-                check_name("target", &name)?;
+                check_name_scrubbed("target", &name, scrubber)?;
                 if let Some(d) = &description {
                     check_description(d, scrubber)?;
                 }
@@ -199,12 +200,12 @@ impl Notebook {
         scrubber: &Scrubber,
         now: u64,
     ) -> Result<OpResult, Refusal> {
-        check_name("target", &r.target)?;
-        check_name("key", &r.key)?;
+        check_name_scrubbed("target", &r.target, scrubber)?;
+        check_name_scrubbed("key", &r.key, scrubber)?;
         check_value(&r.value, scrubber)?;
         check_reason(&r.reason)?;
         if let Some(e) = &r.evidence {
-            check_name("evidence", e)?;
+            check_name_scrubbed("evidence", e, scrubber)?;
         }
         if citation.is_some()
             && let Some(t) = self.targets.get_mut(&r.target)
@@ -794,5 +795,57 @@ mod tests {
             NOW,
         );
         assert_eq!(r, Err(Refusal::ControlChars { field: "file" }));
+    }
+
+    fn secret_scrubber() -> Scrubber {
+        Scrubber::new(&[("pw", "hunter2-correct-horse")])
+    }
+
+    #[test]
+    fn secret_shaped_names_are_refused() {
+        const SECRET: &str = "hunter2-correct-horse";
+        let sc = secret_scrubber();
+        let mut nb = Notebook::default();
+        for r in [
+            req("vm", SECRET, "v"),
+            req(SECRET, "address", "v"),
+            ProposalRequest {
+                evidence: Some(SECRET.into()),
+                ..req("vm", "address", "v")
+            },
+        ] {
+            let r = nb.apply(
+                Op::Propose {
+                    request: r,
+                    citation: None,
+                },
+                &sc,
+                NOW,
+            );
+            assert_eq!(r, Err(Refusal::SecretValue));
+        }
+        assert!(nb.queue.is_empty());
+        let r = nb.apply(
+            Op::UpsertTarget {
+                name: SECRET.into(),
+                kind: TargetKind::Host,
+                description: None,
+                default_ttl_days: None,
+            },
+            &sc,
+            NOW,
+        );
+        assert_eq!(r, Err(Refusal::SecretValue));
+        let r = nb.apply(
+            Op::SetFact {
+                target: "vm".into(),
+                key: SECRET.into(),
+                value: "v".into(),
+            },
+            &sc,
+            NOW,
+        );
+        assert_eq!(r, Err(Refusal::SecretValue));
+        assert!(nb.targets.is_empty());
     }
 }
