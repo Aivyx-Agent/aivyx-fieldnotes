@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
-    branches: [master]
+    branches: [main]
   schedule:
     - cron: "17 3 * * 1"   # Mondays 03:17 UTC: catch new advisories and lints without a push
   workflow_dispatch:
