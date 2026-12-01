@@ -1,6 +1,8 @@
 //! Recent tool outputs per session, so a proposal can be checked against
-//! what a tool actually returned. Products record every call's output
-//! *after* secret scrubbing.
+//! what a tool actually returned. Products record every successful call's
+//! output *after* secret scrubbing. A value is "cited" when its literal
+//! parts (the text outside `{{secret:…}}` handles) appear in one output, in
+//! order, each standing alone: not part of a longer word or number.
 
 use crate::model::Citation;
 use std::collections::{HashMap, VecDeque};
@@ -22,6 +24,7 @@ struct Inner {
     sessions: HashMap<String, Session>,
 }
 
+/// Worst-case memory: 32 sessions x 50 entries x 64 KiB (about 100 MiB).
 #[derive(Default)]
 pub struct CitationLog(Mutex<Inner>);
 
@@ -43,24 +46,44 @@ fn cap(text: &str) -> &str {
 }
 
 /// The parts of `value` outside `{{secret:…}}` handles, trimmed, non-empty.
+/// A `{{secret:` with no closing `}}` is plain text.
 fn literal_parts(value: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut rest = value;
     while let Some(start) = rest.find("{{secret:") {
+        let Some(end) = rest[start..].find("}}") else { break };
         parts.push(&rest[..start]);
-        match rest[start..].find("}}") {
-            Some(end) => rest = &rest[start + end + 2..],
-            None => {
-                rest = "";
-                break;
-            }
-        }
+        rest = &rest[start + end + 2..];
     }
     parts.push(rest);
     parts.into_iter().map(str::trim).filter(|p| !p.is_empty()).collect()
 }
 
+/// All `parts` found standalone, in order, each at or after the previous end.
+fn matches_in_order(text: &str, parts: &[&str]) -> bool {
+    let mut pos = 0;
+    for part in parts {
+        // Boundary checks look at the whole text, but the search starts at `pos`.
+        let first_alnum = part.chars().next().is_some_and(char::is_alphanumeric);
+        let last_alnum = part.chars().next_back().is_some_and(char::is_alphanumeric);
+        let found = text[pos..].match_indices(part).find_map(|(i, m)| {
+            let (start, end) = (pos + i, pos + i + m.len());
+            let before_ok = !first_alnum || !text[..start].chars().next_back().is_some_and(char::is_alphanumeric);
+            let after_ok = !last_alnum || !text[end..].chars().next().is_some_and(char::is_alphanumeric);
+            (before_ok && after_ok).then_some(end)
+        });
+        match found {
+            Some(end) => pos = end,
+            None => return false,
+        }
+    }
+    true
+}
+
 impl CitationLog {
+    /// Record one tool call's output. Callers must record only successful
+    /// outputs, after secret scrubbing: an error that echoes the model's own
+    /// input would otherwise cite the model's own words.
     pub fn record(&self, session: &str, tool: &str, text: &str, now: u64) {
         let mut inner = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         inner.seq += 1;
@@ -79,6 +102,9 @@ impl CitationLog {
         s.entries.push_back((tool.to_string(), now, cap(text).to_string()));
     }
 
+    /// `Some` when the value's literal parts appear, in order and each
+    /// standing alone (not inside a longer word or number), in one of the
+    /// session's recent outputs; the newest such output wins.
     pub fn cite(&self, session: &str, value: &str) -> Option<Citation> {
         let parts = literal_parts(value);
         if parts.is_empty() {
@@ -89,7 +115,7 @@ impl CitationLog {
         s.entries
             .iter()
             .rev()
-            .find(|(_, _, text)| parts.iter().all(|p| text.contains(p)))
+            .find(|(_, _, text)| matches_in_order(text, &parts))
             .map(|(tool, at, _)| Citation { tool: tool.clone(), at: *at })
     }
 
@@ -147,8 +173,46 @@ mod tests {
     #[test]
     fn cap_respects_char_boundaries() {
         let log = CitationLog::default();
-        log.record("s", "t", &"é".repeat(LOG_TEXT_BYTES), 0); // must not panic
+        // 3-byte chars: the cap (65_536, not a multiple of 3) lands mid-char.
+        let text = format!("head-token {}", "€".repeat(30_000));
+        log.record("s", "t", &text, 0); // must not panic
+        assert!(log.cite("s", "head-token").is_some());
         log.forget("s");
-        assert!(log.cite("s", "é").is_none());
+        assert!(log.cite("s", "head-token").is_none());
+    }
+
+    #[test]
+    fn boundaries() {
+        let log = CitationLog::default();
+        log.record("s", "t", "addr 110.0.0.55 and 10.0.0.5x", 1);
+        assert!(log.cite("s", "10.0.0.5").is_none());
+        log.record("s", "t", "eth0 10.0.0.5/24", 2);
+        assert!(log.cite("s", "10.0.0.5").is_some());
+
+        log.record("t", "t", "port 22\n", 1);
+        assert!(log.cite("t", "22").is_some());
+        log.record("u", "t", "port 2222", 1);
+        assert!(log.cite("u", "22").is_none());
+
+        log.record("v", "t", "cd/home/ubuntu", 1);
+        assert!(log.cite("v", "/home/ubuntu").is_some());
+    }
+
+    #[test]
+    fn unterminated_handle_is_literal() {
+        let log = CitationLog::default();
+        log.record("s", "t", "foo only", 1);
+        assert!(log.cite("s", "foo {{secret:x bar").is_none());
+        log.record("s", "t", "foo {{secret:x bar", 2);
+        assert!(log.cite("s", "foo {{secret:x bar").is_some());
+    }
+
+    #[test]
+    fn parts_in_order() {
+        let log = CitationLog::default();
+        log.record("s", "t", "b2 then a1", 1);
+        assert!(log.cite("s", "a1 {{secret:k}} b2").is_none());
+        log.record("s", "t", "a1 xx b2", 2);
+        assert!(log.cite("s", "a1 {{secret:k}} b2").is_some());
     }
 }
