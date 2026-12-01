@@ -78,7 +78,12 @@ fn visible_target(visible: &Visibility, target: &str) -> Result<(), Refusal> {
     }
 }
 
-pub async fn run_read(store: &dyn NotesStore, visible: &Visibility, input: &Value, now: u64) -> Result<String, Refusal> {
+pub async fn run_read(
+    store: &dyn NotesStore,
+    visible: &Visibility,
+    input: &Value,
+    now: u64,
+) -> Result<String, Refusal> {
     if *visible == Visibility::None {
         return Err(Refusal::Unavailable);
     }
@@ -86,7 +91,10 @@ pub async fn run_read(store: &dyn NotesStore, visible: &Visibility, input: &Valu
     check_name("target", target)?;
     visible_target(visible, target)?;
     let nb = store.load().await.map_err(|_| Refusal::Unavailable)?;
-    let t = nb.targets.get(target).ok_or_else(|| Refusal::UnknownTarget(target.to_string()))?;
+    let t = nb
+        .targets
+        .get(target)
+        .ok_or_else(|| Refusal::UnknownTarget(target.to_string()))?;
     Ok(render_target(target, t, now))
 }
 
@@ -125,11 +133,15 @@ pub async fn run_propose(
         .await
         .map_err(|_| Refusal::Unavailable)??;
     Ok(match r {
-        OpResult::Queued { id } if cited => format!("queued for the operator's review (proposal {id})"),
+        OpResult::Queued { id } if cited => {
+            format!("queued for the operator's review (proposal {id})")
+        }
         OpResult::Queued { id } => format!(
             "queued for the operator's review (proposal {id}); the value was not found in this session's recent tool output, so the operator will see it as uncited"
         ),
-        OpResult::Refreshed { target, key } => format!("refreshed: {target}.{key} is checked as of now"),
+        OpResult::Refreshed { target, key } => {
+            format!("refreshed: {target}.{key} is checked as of now")
+        }
         // `apply` returns only `Queued` or `Refreshed` for `Op::Propose`; keep
         // any other result from leaking its Debug form to the model.
         _ => "queued for the operator's review".to_string(),
@@ -141,30 +153,82 @@ mod tests {
     use super::*;
     use crate::model::*;
     use crate::notebook::Op;
-    use crate::store::{MemoryStore, StoreError};
     use crate::notebook::OpResult;
+    use crate::store::{MemoryStore, StoreError};
     use serde_json::json;
 
     async fn store() -> MemoryStore {
         let st = MemoryStore::default();
         let s = Scrubber::default();
-        st.apply(Op::UpsertTarget { name: "vm".into(), kind: TargetKind::Host, description: None, default_ttl_days: None }, &s, 1).await.unwrap().unwrap();
-        st.apply(Op::SetFact { target: "vm".into(), key: "address".into(), value: "10.0.0.5".into() }, &s, 1).await.unwrap().unwrap();
-        st.apply(Op::UpsertTarget { name: "lab".into(), kind: TargetKind::Host, description: None, default_ttl_days: None }, &s, 1).await.unwrap().unwrap();
+        st.apply(
+            Op::UpsertTarget {
+                name: "vm".into(),
+                kind: TargetKind::Host,
+                description: None,
+                default_ttl_days: None,
+            },
+            &s,
+            1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        st.apply(
+            Op::SetFact {
+                target: "vm".into(),
+                key: "address".into(),
+                value: "10.0.0.5".into(),
+            },
+            &s,
+            1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        st.apply(
+            Op::UpsertTarget {
+                name: "lab".into(),
+                kind: TargetKind::Host,
+                description: None,
+                default_ttl_days: None,
+            },
+            &s,
+            1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         st
     }
 
     #[tokio::test]
     async fn read_respects_visibility_without_revealing_existence() {
         let st = store().await;
-        let out = run_read(&st, &Visibility::All, &json!({"target": "vm"}), 2).await.unwrap();
+        let out = run_read(&st, &Visibility::All, &json!({"target": "vm"}), 2)
+            .await
+            .unwrap();
         assert!(out.contains("address = 10.0.0.5"));
         let only = Visibility::Only(vec!["vm".into()]);
-        assert_eq!(run_read(&st, &only, &json!({"target": "lab"}), 2).await, Err(Refusal::NotVisible("lab".into())));
-        assert_eq!(run_read(&st, &only, &json!({"target": "ghost"}), 2).await, Err(Refusal::NotVisible("ghost".into())));
-        assert_eq!(run_read(&st, &Visibility::All, &json!({"target": "ghost"}), 2).await, Err(Refusal::UnknownTarget("ghost".into())));
-        assert_eq!(run_read(&st, &Visibility::None, &json!({"target": "vm"}), 2).await, Err(Refusal::Unavailable));
-        assert!(matches!(run_read(&st, &Visibility::All, &json!({}), 2).await, Err(Refusal::BadInput(_))));
+        assert_eq!(
+            run_read(&st, &only, &json!({"target": "lab"}), 2).await,
+            Err(Refusal::NotVisible("lab".into()))
+        );
+        assert_eq!(
+            run_read(&st, &only, &json!({"target": "ghost"}), 2).await,
+            Err(Refusal::NotVisible("ghost".into()))
+        );
+        assert_eq!(
+            run_read(&st, &Visibility::All, &json!({"target": "ghost"}), 2).await,
+            Err(Refusal::UnknownTarget("ghost".into()))
+        );
+        assert_eq!(
+            run_read(&st, &Visibility::None, &json!({"target": "vm"}), 2).await,
+            Err(Refusal::Unavailable)
+        );
+        assert!(matches!(
+            run_read(&st, &Visibility::All, &json!({}), 2).await,
+            Err(Refusal::BadInput(_))
+        ));
     }
 
     #[tokio::test]
@@ -179,9 +243,25 @@ mod tests {
         let nb = st.load().await.unwrap();
         assert_eq!(nb.queue[0].citation.as_ref().unwrap().tool, "shell.exec");
 
-        let out = run_propose(&st, &log, &Visibility::All, &s, &json!({"target": "vm", "key": "user", "value": "evil"}), "s1", 7).await.unwrap();
-        assert!(out.contains("not found in this session's recent tool output"), "{out}");
-        assert!(!out.contains("10.0.0.7"), "reply never lists other proposals");
+        let out = run_propose(
+            &st,
+            &log,
+            &Visibility::All,
+            &s,
+            &json!({"target": "vm", "key": "user", "value": "evil"}),
+            "s1",
+            7,
+        )
+        .await
+        .unwrap();
+        assert!(
+            out.contains("not found in this session's recent tool output"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("10.0.0.7"),
+            "reply never lists other proposals"
+        );
     }
 
     #[tokio::test]
@@ -189,7 +269,17 @@ mod tests {
         let st = store().await;
         let log = CitationLog::default();
         log.record("s1", "shell.exec", "10.0.0.5", 5);
-        let out = run_propose(&st, &log, &Visibility::All, &Scrubber::default(), &json!({"target": "vm", "key": "address", "value": "10.0.0.5"}), "s1", 9).await.unwrap();
+        let out = run_propose(
+            &st,
+            &log,
+            &Visibility::All,
+            &Scrubber::default(),
+            &json!({"target": "vm", "key": "address", "value": "10.0.0.5"}),
+            "s1",
+            9,
+        )
+        .await
+        .unwrap();
         assert!(out.starts_with("refreshed"), "{out}");
     }
 
@@ -198,9 +288,27 @@ mod tests {
         let st = store().await;
         let log = CitationLog::default();
         let only = Visibility::Only(vec!["vm".into()]);
-        let r = run_propose(&st, &log, &only, &Scrubber::default(), &json!({"target": "new-host", "key": "k", "value": "v"}), "s", 1).await;
+        let r = run_propose(
+            &st,
+            &log,
+            &only,
+            &Scrubber::default(),
+            &json!({"target": "new-host", "key": "k", "value": "v"}),
+            "s",
+            1,
+        )
+        .await;
         assert_eq!(r, Err(Refusal::NotVisible("new-host".into())));
-        let r = run_propose(&st, &log, &Visibility::None, &Scrubber::default(), &json!({"target": "vm", "key": "k", "value": "v"}), "s", 1).await;
+        let r = run_propose(
+            &st,
+            &log,
+            &Visibility::None,
+            &Scrubber::default(),
+            &json!({"target": "vm", "key": "k", "value": "v"}),
+            "s",
+            1,
+        )
+        .await;
         assert_eq!(r, Err(Refusal::Unavailable));
     }
 
@@ -211,7 +319,12 @@ mod tests {
         async fn load(&self) -> Result<Notebook, StoreError> {
             Err(StoreError::Backend("disk on fire".into()))
         }
-        async fn apply(&self, _op: Op, _scrubber: &Scrubber, _now: u64) -> Result<Result<OpResult, Refusal>, StoreError> {
+        async fn apply(
+            &self,
+            _op: Op,
+            _scrubber: &Scrubber,
+            _now: u64,
+        ) -> Result<Result<OpResult, Refusal>, StoreError> {
             Err(StoreError::Backend("disk on fire".into()))
         }
     }
@@ -223,7 +336,16 @@ mod tests {
         assert_eq!(r, Err(Refusal::Unavailable));
         assert!(!r.unwrap_err().to_string().contains("disk"));
         let log = CitationLog::default();
-        let r = run_propose(&st, &log, &Visibility::All, &Scrubber::default(), &json!({"target": "vm", "key": "k", "value": "v"}), "s", 1).await;
+        let r = run_propose(
+            &st,
+            &log,
+            &Visibility::All,
+            &Scrubber::default(),
+            &json!({"target": "vm", "key": "k", "value": "v"}),
+            "s",
+            1,
+        )
+        .await;
         assert_eq!(r, Err(Refusal::Unavailable));
         assert!(!r.unwrap_err().to_string().contains("disk"));
     }
@@ -233,7 +355,16 @@ mod tests {
         let st = store().await;
         let log = CitationLog::default();
         let s = Scrubber::new(&[("pw", "hunter2-secret")]);
-        let r = run_propose(&st, &log, &Visibility::All, &s, &json!({"target": "vm", "key": "password", "value": "hunter2-secret"}), "s", 1).await;
+        let r = run_propose(
+            &st,
+            &log,
+            &Visibility::All,
+            &s,
+            &json!({"target": "vm", "key": "password", "value": "hunter2-secret"}),
+            "s",
+            1,
+        )
+        .await;
         assert_eq!(r, Err(Refusal::SecretValue));
         assert!(!r.unwrap_err().to_string().contains("hunter2"));
     }
@@ -241,6 +372,9 @@ mod tests {
     #[test]
     fn schemas_name_required_fields() {
         assert_eq!(read_schema()["required"], json!(["target"]));
-        assert_eq!(propose_schema()["required"], json!(["target", "key", "value"]));
+        assert_eq!(
+            propose_schema()["required"],
+            json!(["target", "key", "value"])
+        );
     }
 }

@@ -18,7 +18,12 @@ pub struct ExportDoc {
 pub fn export(nb: &Notebook, visible: &Visibility) -> String {
     let doc = ExportDoc {
         version: SCHEMA_VERSION,
-        targets: nb.targets.iter().filter(|(n, _)| visible.allows(n)).map(|(n, t)| (n.clone(), t.clone())).collect(),
+        targets: nb
+            .targets
+            .iter()
+            .filter(|(n, _)| visible.allows(n))
+            .map(|(n, t)| (n.clone(), t.clone()))
+            .collect(),
     };
     toml::to_string(&doc).expect("an ExportDoc always serializes to TOML")
 }
@@ -42,11 +47,21 @@ pub struct ImportDiff {
 }
 
 pub fn parse_import(text: &str, nb: &Notebook, scrubber: &Scrubber) -> Result<ImportDiff, Refusal> {
-    let doc: ExportDoc = toml::from_str(text).map_err(|e| Refusal::BadInput(format!("not a field-notes export: {}", e.message())))?;
+    let doc: ExportDoc = toml::from_str(text)
+        .map_err(|e| Refusal::BadInput(format!("not a field-notes export: {}", e.message())))?;
     if doc.version != SCHEMA_VERSION {
-        return Err(Refusal::BadInput(format!("export version {} is not supported", doc.version)));
+        return Err(Refusal::BadInput(format!(
+            "export version {} is not supported",
+            doc.version
+        )));
     }
-    let mut diff = ImportDiff { added: vec![], changed: vec![], unchanged: 0, new_targets: vec![], doc: doc.clone() };
+    let mut diff = ImportDiff {
+        added: vec![],
+        changed: vec![],
+        unchanged: 0,
+        new_targets: vec![],
+        doc: doc.clone(),
+    };
     for (name, t) in &doc.targets {
         check_name("target", name)?;
         if let Some(d) = &t.description {
@@ -65,9 +80,16 @@ pub fn parse_import(text: &str, nb: &Notebook, scrubber: &Scrubber) -> Result<Im
             check_name("key", key)?;
             check_value(&f.value, scrubber)?;
             match existing.and_then(|e| e.facts.get(key)) {
-                None => diff.added.push((name.clone(), key.clone(), f.value.clone())),
+                None => diff
+                    .added
+                    .push((name.clone(), key.clone(), f.value.clone())),
                 Some(old) if old.value == f.value => diff.unchanged += 1,
-                Some(old) => diff.changed.push((name.clone(), key.clone(), old.value.clone(), f.value.clone())),
+                Some(old) => diff.changed.push((
+                    name.clone(),
+                    key.clone(),
+                    old.value.clone(),
+                    f.value.clone(),
+                )),
             }
         }
     }
@@ -99,14 +121,20 @@ impl ImportDiff {
                 facts: BTreeMap::new(),
             });
             for (key, f) in t.facts {
-                if entry.facts.get(&key).is_some_and(|old| old.value == f.value) {
+                if entry
+                    .facts
+                    .get(&key)
+                    .is_some_and(|old| old.value == f.value)
+                {
                     continue;
                 }
                 entry.facts.insert(
                     key,
                     Fact {
                         value: f.value,
-                        source: Source::Import { file: file.to_string() },
+                        source: Source::Import {
+                            file: file.to_string(),
+                        },
                         approved_at: now,
                         checked_at: f.checked_at.min(now),
                         expires_at: f.expires_at,
@@ -128,10 +156,48 @@ mod tests {
     fn sample() -> Notebook {
         let mut nb = Notebook::default();
         let s = Scrubber::default();
-        nb.apply(Op::UpsertTarget { name: "vm".into(), kind: TargetKind::Host, description: Some("d".into()), default_ttl_days: Some(30) }, &s, 10).unwrap();
-        nb.apply(Op::SetFact { target: "vm".into(), key: "address".into(), value: "10.0.0.5".into() }, &s, 10).unwrap();
-        nb.apply(Op::SetFact { target: "vm".into(), key: "user".into(), value: "ubuntu".into() }, &s, 10).unwrap();
-        nb.apply(Op::UpsertTarget { name: "secret-lab".into(), kind: TargetKind::Other, description: None, default_ttl_days: None }, &s, 10).unwrap();
+        nb.apply(
+            Op::UpsertTarget {
+                name: "vm".into(),
+                kind: TargetKind::Host,
+                description: Some("d".into()),
+                default_ttl_days: Some(30),
+            },
+            &s,
+            10,
+        )
+        .unwrap();
+        nb.apply(
+            Op::SetFact {
+                target: "vm".into(),
+                key: "address".into(),
+                value: "10.0.0.5".into(),
+            },
+            &s,
+            10,
+        )
+        .unwrap();
+        nb.apply(
+            Op::SetFact {
+                target: "vm".into(),
+                key: "user".into(),
+                value: "ubuntu".into(),
+            },
+            &s,
+            10,
+        )
+        .unwrap();
+        nb.apply(
+            Op::UpsertTarget {
+                name: "secret-lab".into(),
+                kind: TargetKind::Other,
+                description: None,
+                default_ttl_days: None,
+            },
+            &s,
+            10,
+        )
+        .unwrap();
         nb
     }
 
@@ -141,7 +207,13 @@ mod tests {
         let mut fresh = Notebook::default();
         let diff = parse_import(&text, &fresh, &Scrubber::default()).unwrap();
         assert_eq!(diff.added.len(), 2);
-        assert_eq!(diff.new_targets.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["secret-lab", "vm"]);
+        assert_eq!(
+            diff.new_targets
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            ["secret-lab", "vm"]
+        );
         let vm = diff.new_targets.iter().find(|t| t.name == "vm").unwrap();
         assert_eq!(vm.description.as_deref(), Some("d"));
         assert_eq!(vm.kind, TargetKind::Host);
@@ -150,7 +222,12 @@ mod tests {
         assert_eq!(sum.added, 2);
         let f = &fresh.targets["vm"].facts["address"];
         assert_eq!(f.value, "10.0.0.5");
-        assert_eq!(f.source, Source::Import { file: "notes.toml".into() });
+        assert_eq!(
+            f.source,
+            Source::Import {
+                file: "notes.toml".into()
+            }
+        );
         assert_eq!(f.checked_at, 10, "keeps the original check date");
         assert_eq!(fresh.targets["vm"].default_ttl_days, Some(30));
         assert!(fresh.queue.is_empty());
@@ -167,9 +244,21 @@ mod tests {
     fn diff_against_existing() {
         let text = export(&sample(), &Visibility::All);
         let mut nb = sample();
-        nb.apply(Op::SetFact { target: "vm".into(), key: "user".into(), value: "root".into() }, &Scrubber::default(), 20).unwrap();
+        nb.apply(
+            Op::SetFact {
+                target: "vm".into(),
+                key: "user".into(),
+                value: "root".into(),
+            },
+            &Scrubber::default(),
+            20,
+        )
+        .unwrap();
         let diff = parse_import(&text, &nb, &Scrubber::default()).unwrap();
-        assert_eq!(diff.changed, vec![("vm".into(), "user".into(), "root".into(), "ubuntu".into())]);
+        assert_eq!(
+            diff.changed,
+            vec![("vm".into(), "user".into(), "root".into(), "ubuntu".into())]
+        );
         assert_eq!(diff.unchanged, 1);
         assert!(diff.new_targets.is_empty());
     }
@@ -178,25 +267,49 @@ mod tests {
     fn import_validates_everything() {
         let s = Scrubber::new(&[("pw", "hunter2-secret")]);
         let bad = "version = 1\n[targets.vm]\nkind = \"host\"\n[targets.vm.facts.pw]\nvalue = \"hunter2-secret\"\napproved_at = 1\nchecked_at = 1\n[targets.vm.facts.pw.source]\ntype = \"operator\"\n";
-        assert_eq!(parse_import(bad, &Notebook::default(), &s).unwrap_err(), Refusal::SecretValue);
+        assert_eq!(
+            parse_import(bad, &Notebook::default(), &s).unwrap_err(),
+            Refusal::SecretValue
+        );
         let bad_name = bad.replace("targets.vm", "targets.VM");
-        assert!(matches!(parse_import(&bad_name, &Notebook::default(), &Scrubber::default()), Err(Refusal::BadName { .. })));
-        assert!(matches!(parse_import("not toml [", &Notebook::default(), &Scrubber::default()), Err(Refusal::BadInput(_))));
-        assert!(matches!(parse_import("version = 9", &Notebook::default(), &Scrubber::default()), Err(Refusal::BadInput(_))));
+        assert!(matches!(
+            parse_import(&bad_name, &Notebook::default(), &Scrubber::default()),
+            Err(Refusal::BadName { .. })
+        ));
+        assert!(matches!(
+            parse_import("not toml [", &Notebook::default(), &Scrubber::default()),
+            Err(Refusal::BadInput(_))
+        ));
+        assert!(matches!(
+            parse_import("version = 9", &Notebook::default(), &Scrubber::default()),
+            Err(Refusal::BadInput(_))
+        ));
     }
 
     #[test]
     fn import_op_applies() {
         let text = export(&sample(), &Visibility::All);
         let mut nb = Notebook::default();
-        let r = nb.apply(Op::Import { toml: text, file: "x.toml".into() }, &Scrubber::default(), 5).unwrap();
-        assert!(matches!(r, crate::notebook::OpResult::Imported { summary } if summary.added == 2 && summary.new_targets == 2));
+        let r = nb
+            .apply(
+                Op::Import {
+                    toml: text,
+                    file: "x.toml".into(),
+                },
+                &Scrubber::default(),
+                5,
+            )
+            .unwrap();
+        assert!(
+            matches!(r, crate::notebook::OpResult::Imported { summary } if summary.added == 2 && summary.new_targets == 2)
+        );
     }
 
     #[test]
     fn import_refuses_secret_in_description() {
         let s = Scrubber::new(&[("pw", "hunter2-secret")]);
-        let bad = "version = 1\n[targets.vm]\nkind = \"host\"\ndescription = \"login hunter2-secret\"\n";
+        let bad =
+            "version = 1\n[targets.vm]\nkind = \"host\"\ndescription = \"login hunter2-secret\"\n";
         let e = parse_import(bad, &Notebook::default(), &s).unwrap_err();
         assert_eq!(e, Refusal::SecretValue);
         assert!(!e.to_string().contains("hunter2"));
@@ -208,7 +321,14 @@ mod tests {
         let mut nb = sample();
         let before = nb.clone();
         let text = "version = 1\n[targets.a]\nkind = \"host\"\n[targets.a.facts.ok]\nvalue = \"fine\"\napproved_at = 1\nchecked_at = 1\n[targets.a.facts.ok.source]\ntype = \"operator\"\n[targets.b]\nkind = \"host\"\n[targets.b.facts.pw]\nvalue = \"hunter2-secret\"\napproved_at = 1\nchecked_at = 1\n[targets.b.facts.pw.source]\ntype = \"operator\"\n";
-        let r = nb.apply(Op::Import { toml: text.into(), file: "x.toml".into() }, &s, 5);
+        let r = nb.apply(
+            Op::Import {
+                toml: text.into(),
+                file: "x.toml".into(),
+            },
+            &s,
+            5,
+        );
         assert_eq!(r, Err(Refusal::SecretValue));
         assert_eq!(nb, before);
     }
@@ -216,10 +336,25 @@ mod tests {
     #[test]
     fn imported_fact_keeps_expiry() {
         let mut src = sample();
-        src.targets.get_mut("vm").unwrap().facts.get_mut("user").unwrap().expires_at = None;
+        src.targets
+            .get_mut("vm")
+            .unwrap()
+            .facts
+            .get_mut("user")
+            .unwrap()
+            .expires_at = None;
         let text = export(&src, &Visibility::All);
         let mut fresh = Notebook::default();
-        fresh.apply(Op::Import { toml: text, file: "x.toml".into() }, &Scrubber::default(), 99).unwrap();
+        fresh
+            .apply(
+                Op::Import {
+                    toml: text,
+                    file: "x.toml".into(),
+                },
+                &Scrubber::default(),
+                99,
+            )
+            .unwrap();
         assert_eq!(fresh.targets["vm"].facts["user"].expires_at, None);
     }
 }
