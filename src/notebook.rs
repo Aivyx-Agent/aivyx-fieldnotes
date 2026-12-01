@@ -104,8 +104,11 @@ impl Notebook {
                 self.queue.retain(|p| p.target != name);
                 Ok(OpResult::Done)
             }
-            // Task A4 replaces this arm with the `crate::exchange` import.
-            Op::Import { .. } => Err(Refusal::BadInput("import is not available yet".into())),
+            Op::Import { toml, file } => {
+                let diff = crate::exchange::parse_import(&toml, self, scrubber)?;
+                let summary = diff.apply(self, &file, now);
+                Ok(OpResult::Imported { summary })
+            }
         }
     }
 

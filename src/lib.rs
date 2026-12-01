@@ -13,12 +13,12 @@ pub mod tool;
 pub mod validate;
 
 pub use citation::CitationLog;
-// pub use exchange::{ImportDiff, export, parse_import};
+pub use exchange::{ImportDiff, export, parse_import};
 pub use model::*;
 pub use notebook::{ImportSummary, Op, OpResult, ProposalRequest};
-// pub use render::{prompt_index, render_target};
+pub use render::{prompt_index, render_target};
 // pub use store::{MemoryStore, NotesStore, StoreError, decode, encode, scrubber_from};
-// pub use tool::Visibility;
+pub use tool::Visibility;
 pub use validate::Refusal;
 
 /// Seconds since the Unix epoch.
