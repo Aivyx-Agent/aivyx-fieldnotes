@@ -1,0 +1,19 @@
+[package]
+name = "aivyx-fieldnotes"
+description = "Field notes for agents: operator-approved keyed facts about named targets, proposed by the model with a cited tool output"
+version = "0.1.0"
+edition = "2024"
+license = "BUSL-1.1"
+publish = false
+
+[dependencies]
+aivyx-secrets = { git = "https://github.com/Aivyx-Agent/aivyx-secrets", rev = "5b871c32999c6d281f0bda5fae4faa684449b9df" }
+aivyx-injection-guard = { git = "https://github.com/Aivyx-Agent/aivyx-injection-guard", rev = "a3eb989ea86b4784a3bd118d21530c5731ae21f6" }
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+toml = "0.8"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
