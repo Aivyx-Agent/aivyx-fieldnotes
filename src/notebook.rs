@@ -8,6 +8,11 @@ use crate::validate::{
 use aivyx_secrets::Scrubber;
 use serde::{Deserialize, Serialize};
 
+/// The flag a proposal gets when the output it is cited from tripped the
+/// injection scan.
+pub const SUSPICIOUS_CITATION: &str =
+    "cited output: the tool output this value came from looked like a prompt injection";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposalRequest {
     pub target: String,
@@ -226,7 +231,10 @@ impl Notebook {
                 });
             }
         }
-        let flags = injection_flags(&[("value", &r.value), ("reason", &r.reason)]);
+        let mut flags = injection_flags(&[("value", &r.value), ("reason", &r.reason)]);
+        if citation.as_ref().is_some_and(|c| c.suspicious) {
+            flags.push(SUSPICIOUS_CITATION.to_string());
+        }
         let base = self.fact(&r.target, &r.key).map(|f| f.value.clone());
         if let Some(p) = self
             .queue
@@ -344,6 +352,7 @@ mod tests {
         Some(Citation {
             tool: "shell.exec".into(),
             at: NOW - 5,
+            suspicious: false,
         })
     }
 

@@ -30,6 +30,12 @@ product, which implements `NotesStore` over its own storage.
   does not enforce this). An error that
   echoes the model's own input would otherwise let the model cite itself.
 - Injection flags on a proposal are hints for the operator, not a filter.
+  Recorded outputs are scanned too: a proposal cited from output that looked
+  like a prompt injection is flagged (`SUSPICIOUS_CITATION`), since a cited
+  value can have been planted. The product should also never record its own
+  field-notes tools' output (a fact read back is not evidence for it).
+- An `evidence` that isn't a valid tool name is dropped by `run_propose`, not
+  refused.
 - Values and descriptions are checked against the secret scrubber: text the
   scrubber would change is refused (`Refusal::SecretValue`) and never echoed.
   Target names, keys and evidence tool names are checked the same way.

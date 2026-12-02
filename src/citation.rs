@@ -15,7 +15,8 @@ pub const LOG_SESSIONS: usize = 32;
 #[derive(Default)]
 struct Session {
     last_write: u64,
-    entries: VecDeque<(String, u64, String)>,
+    /// (tool, at, capped text, tripped the injection scan)
+    entries: VecDeque<(String, u64, String, bool)>,
 }
 
 #[derive(Default)]
@@ -97,8 +98,11 @@ fn matches_in_order(text: &str, parts: &[&str]) -> bool {
 impl CitationLog {
     /// Record one tool call's output. Callers must record only successful
     /// outputs, after secret scrubbing: an error that echoes the model's own
-    /// input would otherwise cite the model's own words.
+    /// input would otherwise cite the model's own words. The kept text is
+    /// scanned for prompt-injection markers, so a citation of it says so.
     pub fn record(&self, session: &str, tool: &str, text: &str, now: u64) {
+        let text = cap(text);
+        let suspicious = aivyx_injection_guard::scan_for_injection_markers(text, tool).is_some();
         let mut inner = self
             .0
             .lock()
@@ -121,7 +125,7 @@ impl CitationLog {
             s.entries.pop_front();
         }
         s.entries
-            .push_back((tool.to_string(), now, cap(text).to_string()));
+            .push_back((tool.to_string(), now, text.to_string(), suspicious));
     }
 
     /// `Some` when the value's literal parts appear, in order and each
@@ -140,10 +144,11 @@ impl CitationLog {
         s.entries
             .iter()
             .rev()
-            .find(|(_, _, text)| matches_in_order(text, &parts))
-            .map(|(tool, at, _)| Citation {
+            .find(|(_, _, text, _)| matches_in_order(text, &parts))
+            .map(|(tool, at, _, suspicious)| Citation {
                 tool: tool.clone(),
                 at: *at,
+                suspicious: *suspicious,
             })
     }
 
@@ -170,7 +175,8 @@ mod tests {
             log.cite("s1", "10.0.0.5"),
             Some(Citation {
                 tool: "shell.exec".into(),
-                at: 2
+                at: 2,
+                suspicious: false,
             })
         );
         assert_eq!(

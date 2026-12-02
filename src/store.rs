@@ -270,6 +270,7 @@ mod tests {
         let cite = Some(Citation {
             tool: "shell.exec".into(),
             at: 2,
+            suspicious: false,
         });
         let OpResult::Queued { id } = nb
             .apply(

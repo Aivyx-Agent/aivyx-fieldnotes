@@ -110,6 +110,10 @@ impl Target {
 pub struct Citation {
     pub tool: String,
     pub at: u64,
+    /// The cited output tripped the injection scan: the value may have been
+    /// planted for the agent to pick up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suspicious: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
