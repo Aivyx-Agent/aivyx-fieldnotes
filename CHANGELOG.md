@@ -14,7 +14,11 @@
   value; the proposal queues with the `SUSPICIOUS_CITATION` flag instead.
 - Target TTL bounds: `default_ttl_days` must be 1 to `MAX_TTL_DAYS` (3650)
   on `Op::UpsertTarget` and import; otherwise the new `Refusal::BadTtl { max }`.
+  Import checks the TTL only of targets it creates (an existing target's
+  metadata is never changed).
   A stored TTL outside the range is clamped, and expiry math saturates.
+- Proposal ids never reuse a live id, even when a hand-edited store sets
+  `next_id` too low; exhausted ids refuse with `BadInput` instead of wrapping.
 - README: a refresh is best-effort evidence (a model can echo a value through
   a tool it controls); products should keep model-authored outputs out of
   the citation log and audit refreshes.

@@ -250,11 +250,20 @@ impl Notebook {
         if replaced.is_none() && self.queue.len() >= MAX_QUEUE {
             return Err(Refusal::QueueFull);
         }
+        // Never reuse a live id, even if a hand-edited store set `next_id`
+        // too low; refuse (before any change) rather than wrap.
+        let id = self
+            .queue
+            .iter()
+            .map(|p| p.id.checked_add(1))
+            .try_fold(self.next_id.max(1), |m, n| n.map(|n| m.max(n)));
+        let Some((id, next)) = id.and_then(|id| Some((id, id.checked_add(1)?))) else {
+            return Err(Refusal::BadInput("proposal ids are exhausted".into()));
+        };
         if let Some(i) = replaced {
             self.queue.remove(i);
         }
-        let id = self.next_id.max(1);
-        self.next_id = id + 1;
+        self.next_id = next;
         self.queue.push(Proposal {
             id,
             target: r.target,
@@ -514,6 +523,33 @@ mod tests {
             propose(&mut nb, req("h", "k", "v"), None).unwrap(),
             OpResult::Queued { id: 1 }
         );
+    }
+
+    #[test]
+    fn a_low_next_id_never_reuses_a_live_id() {
+        let mut nb = Notebook::default();
+        propose(&mut nb, req("h", "k", "a"), None).unwrap();
+        propose(&mut nb, req("h", "j", "b"), None).unwrap();
+        nb.next_id = 1; // hand-edited store
+        assert_eq!(
+            propose(&mut nb, req("h", "i", "c"), None).unwrap(),
+            OpResult::Queued { id: 3 }
+        );
+        assert_eq!(nb.next_id, 4);
+    }
+
+    #[test]
+    fn exhausted_ids_refuse_without_change() {
+        let mut nb = Notebook::default();
+        propose(&mut nb, req("h", "k", "a"), None).unwrap();
+        nb.queue[0].id = u64::MAX - 1;
+        let before = nb.clone();
+        // Replacing the pending proposal needs id u64::MAX and next u64::MAX + 1.
+        assert!(matches!(
+            propose(&mut nb, req("h", "k", "b"), None),
+            Err(Refusal::BadInput(_))
+        ));
+        assert_eq!(nb, before);
     }
 
     #[test]

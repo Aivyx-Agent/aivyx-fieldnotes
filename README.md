@@ -38,7 +38,7 @@ product, which implements `NotesStore` over its own storage.
   is suspicious when *any* of them tripped the injection scan: a clean later
   echo does not clear the flag.
 - **Refresh.** A cited proposal of the value a fact already holds refreshes
-  the fact (check date and expiry) without queueing; the reply says
+  the fact (check date, and expiry if it has one) without queueing; the reply says
   "refreshed". A suspicious citation never refreshes: the proposal queues,
   flagged, for the operator. A refresh is best-effort evidence, not proof: a
   model can echo a value through a tool it controls (a shell `echo`, a file

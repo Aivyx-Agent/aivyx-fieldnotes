@@ -69,9 +69,10 @@ pub fn parse_import(text: &str, nb: &Notebook, scrubber: &Scrubber) -> Result<Im
         if let Some(d) = &t.description {
             check_description(d, scrubber)?;
         }
-        check_ttl_days(t.default_ttl_days)?;
         let existing = nb.targets.get(name);
         if existing.is_none() {
+            // Only a new target's TTL is ever written, so only it is checked.
+            check_ttl_days(t.default_ttl_days)?;
             diff.new_targets.push(NewTarget {
                 name: name.clone(),
                 kind: t.kind,
@@ -319,6 +320,22 @@ mod tests {
                 "{ttl}"
             );
         }
+    }
+
+    #[test]
+    fn import_ignores_ttl_of_existing_targets() {
+        let mut nb = Notebook::default();
+        nb.targets.insert(
+            "vm".into(),
+            Target {
+                kind: TargetKind::Host,
+                description: None,
+                default_ttl_days: Some(30),
+                facts: BTreeMap::new(),
+            },
+        );
+        let text = "version = 1\n[targets.vm]\nkind = \"host\"\ndefault_ttl_days = 0\n";
+        assert!(parse_import(text, &nb, &Scrubber::default()).is_ok());
     }
 
     #[test]
