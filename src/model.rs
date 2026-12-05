@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_TTL_DAYS: u32 = 90;
+/// The longest per-target TTL (about ten years). A TTL must be at least 1 day.
+pub const MAX_TTL_DAYS: u32 = 3650;
 pub const MAX_NAME: usize = 64;
 pub const MAX_VALUE: usize = 512;
 pub const MAX_REASON: usize = 200;
@@ -96,12 +98,16 @@ pub struct Target {
 }
 
 impl Target {
+    /// The target's TTL, clamped to 1..=`MAX_TTL_DAYS` (ops and import
+    /// refuse values outside that range; a stored one is clamped).
     pub fn ttl_days(&self) -> u32 {
-        self.default_ttl_days.unwrap_or(DEFAULT_TTL_DAYS)
+        self.default_ttl_days
+            .unwrap_or(DEFAULT_TTL_DAYS)
+            .clamp(1, MAX_TTL_DAYS)
     }
 
     pub fn expiry_from(&self, now: u64) -> Option<u64> {
-        Some(now + u64::from(self.ttl_days()) * DAY_SECS)
+        Some(now.saturating_add(u64::from(self.ttl_days()).saturating_mul(DAY_SECS)))
     }
 }
 

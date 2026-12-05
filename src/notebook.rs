@@ -2,8 +2,8 @@
 
 use crate::model::*;
 use crate::validate::{
-    Refusal, check_description, check_line, check_name_scrubbed, check_reason, check_value,
-    injection_flags,
+    Refusal, check_description, check_line, check_name_scrubbed, check_reason, check_ttl_days,
+    check_value, injection_flags,
 };
 use aivyx_secrets::Scrubber;
 use serde::{Deserialize, Serialize};
@@ -167,6 +167,7 @@ impl Notebook {
                 if let Some(d) = &description {
                     check_description(d, scrubber)?;
                 }
+                check_ttl_days(default_ttl_days)?;
                 let t = self.targets.entry(name).or_default();
                 t.kind = kind;
                 t.description = description.filter(|d| !d.is_empty());
@@ -214,7 +215,10 @@ impl Notebook {
         if let Some(e) = &r.evidence {
             check_name_scrubbed("evidence", e, scrubber)?;
         }
-        if citation.is_some()
+        // A cited same-value re-proposal refreshes the fact without review,
+        // unless the cited output looked like an injection: then it queues
+        // (flagged) for the operator.
+        if citation.as_ref().is_some_and(|c| !c.suspicious)
             && let Some(t) = self.targets.get_mut(&r.target)
         {
             let expires_at = t.expiry_from(now);
@@ -236,24 +240,18 @@ impl Notebook {
             flags.push(SUSPICIOUS_CITATION.to_string());
         }
         let base = self.fact(&r.target, &r.key).map(|f| f.value.clone());
-        if let Some(p) = self
+        // A pending proposal for the same fact is replaced by a new one with
+        // a fresh id, so an approval always binds to what the operator saw:
+        // the old id is gone (approve/reject of it is `UnknownProposal`).
+        let replaced = self
             .queue
-            .iter_mut()
-            .find(|p| p.target == r.target && p.key == r.key)
-        {
-            p.kind = r.kind;
-            p.value = r.value;
-            p.reason = r.reason;
-            p.evidence = r.evidence;
-            p.session = r.session;
-            p.proposed_at = now;
-            p.citation = citation;
-            p.flags = flags;
-            p.base = base;
-            return Ok(OpResult::Queued { id: p.id });
-        }
-        if self.queue.len() >= MAX_QUEUE {
+            .iter()
+            .position(|p| p.target == r.target && p.key == r.key);
+        if replaced.is_none() && self.queue.len() >= MAX_QUEUE {
             return Err(Refusal::QueueFull);
+        }
+        if let Some(i) = replaced {
+            self.queue.remove(i);
         }
         let id = self.next_id.max(1);
         self.next_id = id + 1;
@@ -519,15 +517,133 @@ mod tests {
     }
 
     #[test]
-    fn a_new_proposal_for_the_same_fact_replaces_the_pending_one() {
+    fn a_new_proposal_for_the_same_fact_replaces_the_pending_one_with_a_new_id() {
         let mut nb = Notebook::default();
         propose(&mut nb, req("h", "k", "a"), None).unwrap();
         assert_eq!(
             propose(&mut nb, req("h", "k", "b"), None).unwrap(),
-            OpResult::Queued { id: 1 }
+            OpResult::Queued { id: 2 }
         );
         assert_eq!(nb.queue.len(), 1);
+        assert_eq!(nb.queue[0].id, 2);
         assert_eq!(nb.queue[0].value, "b");
+        // The id the operator reviewed (value "a") no longer exists.
+        let before = nb.clone();
+        assert_eq!(
+            nb.apply(
+                Op::Approve {
+                    id: 1,
+                    value: None,
+                    force: false
+                },
+                &s(),
+                NOW
+            ),
+            Err(Refusal::UnknownProposal(1))
+        );
+        assert_eq!(
+            nb.apply(Op::Reject { id: 1 }, &s(), NOW),
+            Err(Refusal::UnknownProposal(1))
+        );
+        assert_eq!(nb, before);
+        nb.apply(
+            Op::Approve {
+                id: 2,
+                value: None,
+                force: false,
+            },
+            &s(),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(nb.targets["h"].facts["k"].value, "b");
+    }
+
+    #[test]
+    fn suspicious_citation_never_refreshes() {
+        let mut nb = Notebook::default();
+        propose(&mut nb, req("h", "k", "v"), cite()).unwrap();
+        nb.apply(
+            Op::Approve {
+                id: 1,
+                value: None,
+                force: false,
+            },
+            &s(),
+            NOW,
+        )
+        .unwrap();
+        let before = nb.targets["h"].facts["k"].clone();
+        let bad = Some(Citation {
+            tool: "web.fetch".into(),
+            at: NOW,
+            suspicious: true,
+        });
+        let r = nb
+            .apply(
+                Op::Propose {
+                    request: req("h", "k", "v"),
+                    citation: bad,
+                },
+                &s(),
+                NOW + 100 * DAY_SECS,
+            )
+            .unwrap();
+        assert_eq!(r, OpResult::Queued { id: 2 });
+        assert_eq!(nb.targets["h"].facts["k"], before, "fact not refreshed");
+        assert!(nb.queue[0].flags.iter().any(|f| f == SUSPICIOUS_CITATION));
+    }
+
+    fn upsert_ttl(nb: &mut Notebook, ttl: Option<u32>) -> Result<OpResult, Refusal> {
+        nb.apply(
+            Op::UpsertTarget {
+                name: "h".into(),
+                kind: TargetKind::Host,
+                description: None,
+                default_ttl_days: ttl,
+            },
+            &s(),
+            NOW,
+        )
+    }
+
+    #[test]
+    fn ttl_bounds_are_enforced() {
+        let mut nb = Notebook::default();
+        for bad in [0, MAX_TTL_DAYS + 1, u32::MAX] {
+            assert_eq!(
+                upsert_ttl(&mut nb, Some(bad)),
+                Err(Refusal::BadTtl { max: MAX_TTL_DAYS })
+            );
+        }
+        assert!(nb.targets.is_empty());
+        upsert_ttl(&mut nb, Some(1)).unwrap();
+        upsert_ttl(&mut nb, Some(MAX_TTL_DAYS)).unwrap();
+        upsert_ttl(&mut nb, None).unwrap();
+    }
+
+    #[test]
+    fn expiry_never_overflows_or_expires_at_once() {
+        // A stored ttl outside the bounds (an old or hand-edited store) is
+        // clamped; expiry math saturates.
+        let t = Target {
+            default_ttl_days: Some(u32::MAX),
+            ..Target::default()
+        };
+        assert_eq!(
+            t.expiry_from(u64::MAX - 1),
+            Some(u64::MAX),
+            "saturates instead of overflowing"
+        );
+        assert_eq!(
+            t.expiry_from(NOW),
+            Some(NOW + u64::from(MAX_TTL_DAYS) * DAY_SECS)
+        );
+        let zero = Target {
+            default_ttl_days: Some(0),
+            ..Target::default()
+        };
+        assert_eq!(zero.expiry_from(NOW), Some(NOW + DAY_SECS));
     }
 
     #[test]
@@ -637,8 +753,13 @@ mod tests {
             propose(&mut nb, req("h", "one-more", "v"), None),
             Err(Refusal::QueueFull)
         );
-        // replacing a pending proposal still works when full
-        assert!(propose(&mut nb, req("h", "k0", "w"), None).is_ok());
+        // replacing a pending proposal still works when full, with a new id
+        let next = nb.next_id;
+        assert_eq!(
+            propose(&mut nb, req("h", "k0", "w"), None),
+            Ok(OpResult::Queued { id: next })
+        );
+        assert_eq!(nb.queue.len(), MAX_QUEUE);
     }
 
     #[test]

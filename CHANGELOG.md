@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.4
+
+- Approval binds to what the operator saw: a new proposal for a target and
+  key with one already pending replaces it with a new proposal and a new id
+  (`Queued { id }` returns the new id). The old id is gone, so approve or
+  reject of it is refused with `UnknownProposal`. Replacing still works when
+  the queue is full.
+- `CitationLog::cite`: `suspicious` is set when any matching output in the
+  session's window tripped the injection scan, not only the newest one
+  (`tool` and `at` still name the newest match).
+- A suspicious citation no longer refreshes an existing fact with the same
+  value; the proposal queues with the `SUSPICIOUS_CITATION` flag instead.
+- Target TTL bounds: `default_ttl_days` must be 1 to `MAX_TTL_DAYS` (3650)
+  on `Op::UpsertTarget` and import; otherwise the new `Refusal::BadTtl { max }`.
+  A stored TTL outside the range is clamped, and expiry math saturates.
+- README: a refresh is best-effort evidence (a model can echo a value through
+  a tool it controls); products should keep model-authored outputs out of
+  the citation log and audit refreshes.
+
 ## 0.1.3
 
 - The citation log scans each recorded output for prompt-injection markers;

@@ -3,7 +3,9 @@
 use crate::model::*;
 use crate::notebook::ImportSummary;
 use crate::tool::Visibility;
-use crate::validate::{Refusal, check_description, check_name_scrubbed, check_value};
+use crate::validate::{
+    Refusal, check_description, check_name_scrubbed, check_ttl_days, check_value,
+};
 use aivyx_secrets::Scrubber;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -67,6 +69,7 @@ pub fn parse_import(text: &str, nb: &Notebook, scrubber: &Scrubber) -> Result<Im
         if let Some(d) = &t.description {
             check_description(d, scrubber)?;
         }
+        check_ttl_days(t.default_ttl_days)?;
         let existing = nb.targets.get(name);
         if existing.is_none() {
             diff.new_targets.push(NewTarget {
@@ -303,6 +306,19 @@ mod tests {
         assert!(
             matches!(r, crate::notebook::OpResult::Imported { summary } if summary.added == 2 && summary.new_targets == 2)
         );
+    }
+
+    #[test]
+    fn import_refuses_out_of_range_ttl() {
+        for ttl in ["0", "3651", "4294967295"] {
+            let text =
+                format!("version = 1\n[targets.vm]\nkind = \"host\"\ndefault_ttl_days = {ttl}\n");
+            assert_eq!(
+                parse_import(&text, &Notebook::default(), &Scrubber::default()).unwrap_err(),
+                Refusal::BadTtl { max: MAX_TTL_DAYS },
+                "{ttl}"
+            );
+        }
     }
 
     #[test]

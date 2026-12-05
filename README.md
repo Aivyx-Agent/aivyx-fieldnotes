@@ -34,6 +34,22 @@ product, which implements `NotesStore` over its own storage.
   like a prompt injection is flagged (`SUSPICIOUS_CITATION`), since a cited
   value can have been planted. The product should also never record its own
   field-notes tools' output (a fact read back is not evidence for it).
+- If several matching outputs exist, the citation names the newest, but it
+  is suspicious when *any* of them tripped the injection scan: a clean later
+  echo does not clear the flag.
+- **Refresh.** A cited proposal of the value a fact already holds refreshes
+  the fact (check date and expiry) without queueing; the reply says
+  "refreshed". A suspicious citation never refreshes: the proposal queues,
+  flagged, for the operator. A refresh is best-effort evidence, not proof: a
+  model can echo a value through a tool it controls (a shell `echo`, a file
+  it wrote). Products should keep model-authored outputs out of the citation
+  log where they can, and audit every refresh (target and key, never the
+  value).
+- **Approval binds to what the operator saw.** A new proposal for a target
+  and key that already has one pending replaces it with a new proposal and a
+  new id. The old id no longer exists: approving or rejecting it is refused
+  (`Refusal::UnknownProposal`), so the operator can never approve a value
+  they did not review. Replacing never counts against the queue limit.
 - An `evidence` that isn't a valid tool name is dropped by `run_propose`, not
   refused.
 - Values and descriptions are checked against the secret scrubber: text the
@@ -93,7 +109,7 @@ existing target's metadata.
 | Names (targets, keys, `evidence` tool names) | `[a-z0-9][a-z0-9._-]{0,63}` |
 | Value | one line, 512 characters, no control characters |
 | Reason, description | one line, 200 characters |
-| Default expiry | 90 days (`DEFAULT_TTL_DAYS`); a target may set its own |
+| Default expiry | 90 days (`DEFAULT_TTL_DAYS`); a target may set its own, 1 to 3650 days (`MAX_TTL_DAYS`; else `Refusal::BadTtl`, on upsert and import) |
 | Pending proposals | 50 (`MAX_QUEUE`) |
 | Citation log | 50 entries per session, 64 KiB per entry, 32 sessions |
 

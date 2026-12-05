@@ -1,6 +1,6 @@
 //! Input checks shared by every write path.
 
-use crate::model::{MAX_DESCRIPTION, MAX_NAME, MAX_QUEUE, MAX_REASON, MAX_VALUE};
+use crate::model::{MAX_DESCRIPTION, MAX_NAME, MAX_QUEUE, MAX_REASON, MAX_TTL_DAYS, MAX_VALUE};
 use aivyx_secrets::Scrubber;
 
 /// Why an operation was refused. Display text never repeats a value.
@@ -37,6 +37,9 @@ pub enum Refusal {
         "the fact changed since this was proposed; review the current value and approve again with force"
     )]
     Conflict { current: Option<String> },
+    /// A target's default TTL must be 1 to `max` days.
+    #[error("the default expiry must be between 1 and {max} days")]
+    BadTtl { max: u32 },
     #[error("field notes are not available here")]
     Unavailable,
     #[error("bad input: {0}")]
@@ -114,6 +117,15 @@ pub fn check_description(s: &str, scrubber: &Scrubber) -> Result<(), Refusal> {
         return Err(Refusal::SecretValue);
     }
     Ok(())
+}
+
+/// A target's default TTL: `None` (the default) or 1 to `MAX_TTL_DAYS` days.
+/// 0 would make every fact stale the moment it is approved.
+pub fn check_ttl_days(ttl: Option<u32>) -> Result<(), Refusal> {
+    match ttl {
+        Some(d) if d == 0 || d > MAX_TTL_DAYS => Err(Refusal::BadTtl { max: MAX_TTL_DAYS }),
+        _ => Ok(()),
+    }
 }
 
 /// The reason line on a proposal (may be empty).
